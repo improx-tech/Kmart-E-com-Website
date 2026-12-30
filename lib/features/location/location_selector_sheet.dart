@@ -1,15 +1,16 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/store_guard.dart';
+import '../../core/utils/validators.dart';
 import '../../models/address_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/store_delivery_provider.dart';
 import '../../services/location_service.dart';
 import '../../widgets/kmart_button.dart';
 import '../../widgets/kmart_logo.dart';
+import 'map_location_picker_screen.dart';
 
 class LocationSelectorSheet extends StatefulWidget {
   const LocationSelectorSheet({super.key});
@@ -18,7 +19,9 @@ class LocationSelectorSheet extends StatefulWidget {
   State<LocationSelectorSheet> createState() => _LocationSelectorSheetState();
 }
 
-class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
+class _LocationSelectorSheetState extends State<LocationSelectorSheet>
+    with WidgetsBindingObserver {
+  final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   final TextEditingController _houseController = TextEditingController();
   final TextEditingController _areaController = TextEditingController();
@@ -29,22 +32,15 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
   String _selectedLabel = 'Home';
   bool _isDefault = true;
   bool _isLocating = false;
+  bool _retryLocationOnResume = false;
+  bool _usedGpsCoords = false;
   double _currentLat = 18.1508;
   double _currentLng = 74.5779;
-
-  String _getMapTileUrl(double lat, double lng, {int zoom = 15}) {
-    final n = 1 << zoom;
-    final x = ((lng + 180.0) / 360.0 * n).floor().clamp(0, n - 1);
-    final latRad = lat * math.pi / 180.0;
-    final y = ((1.0 - (math.log(math.tan(latRad) + (1.0 / math.cos(latRad))) / math.pi)) / 2.0 * n)
-        .floor()
-        .clamp(0, n - 1);
-    return 'https://a.basemaps.cartocdn.com/rastertiles/voyager/$zoom/$x/$y@2x.png';
-  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final authCust = context.read<AuthProvider>().currentCustomer;
     final initialName = (authCust?.name != null && authCust!.name!.isNotEmpty && authCust.name != 'Customer')
         ? authCust.name!
@@ -53,7 +49,16 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _retryLocationOnResume) {
+      _retryLocationOnResume = false;
+      _handleUseCurrentLocation();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _nameController.dispose();
     _houseController.dispose();
     _areaController.dispose();
@@ -65,20 +70,37 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
   }
 
   void _handleSave() async {
-    final house = _houseController.text.trim();
-    final area = _areaController.text.trim();
-    final pin = _pincodeController.text.trim();
-    final enteredName = _nameController.text.trim();
-
-    if (house.isEmpty) {
+    if (!(_formKey.currentState?.validate() ?? false)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Please enter House/Flat/Building No.'),
+          content: Text('Please fix the highlighted address fields before saving.'),
           backgroundColor: AppColors.primaryRed,
         ),
       );
       return;
     }
+
+    final house = _houseController.text.trim();
+    final area = _areaController.text.trim();
+    final pin = _pincodeController.text.trim();
+    final city = _cityController.text.trim();
+    final stateName = _stateController.text.trim();
+    final enteredName = _nameController.text.trim();
+
+    if (!_usedGpsCoords && area.isNotEmpty) {
+      try {
+        final query = '$area, $city, $stateName';
+        final matches = await LocationService.searchAddressSuggestions(query)
+            .timeout(const Duration(seconds: 4));
+        if (matches.isNotEmpty &&
+            matches.first.latitude != null &&
+            matches.first.longitude != null) {
+          _currentLat = matches.first.latitude!;
+          _currentLng = matches.first.longitude!;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
 
     final authCust = context.read<AuthProvider>().currentCustomer;
     final storeProvider = context.read<StoreDeliveryProvider>();
@@ -87,11 +109,7 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
       context.read<AuthProvider>().updateCustomerName(enteredName);
     }
 
-    final resolvedName = enteredName.isNotEmpty
-        ? enteredName
-        : ((authCust?.name != null && authCust!.name!.isNotEmpty && authCust.name != 'Customer')
-            ? authCust.name!
-            : 'Customer');
+    final resolvedName = enteredName;
 
     final newAddress = AddressModel(
       id: 'addr_${DateTime.now().millisecondsSinceEpoch}',
@@ -101,21 +119,29 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
       phone: authCust?.phone ?? '9876543210',
       line1: house,
       line2: area.isNotEmpty ? area : _landmarkController.text.trim(),
-      city: _cityController.text.trim(),
-      state: _stateController.text.trim(),
+      city: city,
+      state: stateName,
       pincode: pin,
       latitude: _currentLat,
       longitude: _currentLng,
       isDefault: _isDefault,
     );
 
+    final allowed = await StoreCartGuard.confirmStoreSwitchIfNeeded(
+      context,
+      newAddress,
+      selectImmediately: false,
+    );
+    if (!allowed || !mounted) return;
+
     await storeProvider.saveAddress(newAddress);
 
     if (mounted) {
+      final activeStoreName = storeProvider.activeStore?.name ?? 'K MART Store';
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Delivery address saved successfully!'),
+        SnackBar(
+          content: Text('Delivery address saved • Serving from $activeStoreName'),
           backgroundColor: AppColors.successGreen,
         ),
       );
@@ -135,6 +161,7 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
       if (result.latitude != null && result.longitude != null) {
         _currentLat = result.latitude!;
         _currentLng = result.longitude!;
+        _usedGpsCoords = true;
       }
       if (result.house != null && result.house!.isNotEmpty) {
         _houseController.text = result.house!;
@@ -167,6 +194,76 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
           backgroundColor: AppColors.successGreen,
         ),
       );
+    } else if (result.errorCode == 'LOCATION_SERVICES_DISABLED') {
+      final shouldOpen = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.location_off_rounded, color: AppColors.primaryRed),
+              SizedBox(width: 8),
+              Expanded(child: Text('Turn On Location')),
+            ],
+          ),
+          content: const Text(
+            'Your mobile location (GPS) is currently turned off. Turn on Location in device settings to detect your delivery address.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryRed,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Turn On'),
+            ),
+          ],
+        ),
+      );
+      if (shouldOpen == true) {
+        _retryLocationOnResume = true;
+        await LocationService.openLocationSettings();
+      }
+    } else if (result.errorCode == 'PERMISSION_DENIED') {
+      final shouldOpen = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.my_location_rounded, color: AppColors.primaryRed),
+              SizedBox(width: 8),
+              Expanded(child: Text('Location Permission Required')),
+            ],
+          ),
+          content: const Text(
+            'Please allow K MART to access your location in App Settings so we can automatically detect your delivery address.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryRed,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Open Settings'),
+            ),
+          ],
+        ),
+      );
+      if (shouldOpen == true) {
+        _retryLocationOnResume = true;
+        await LocationService.openAppSettings();
+      }
     } else {
       // Show understandable error message without silently substituting default address
       ScaffoldMessenger.of(context).showSnackBar(
@@ -179,48 +276,107 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
     }
   }
 
+  Future<void> _handleOpenMapPicker() async {
+    final picked = await Navigator.of(context).push<LocationResult>(
+      MaterialPageRoute(
+        builder: (_) => MapLocationPickerScreen(
+          initialLat: _currentLat,
+          initialLng: _currentLng,
+        ),
+      ),
+    );
+
+    if (!mounted || picked == null || !picked.isSuccess) return;
+
+    if (picked.latitude != null && picked.longitude != null) {
+      _currentLat = picked.latitude!;
+      _currentLng = picked.longitude!;
+      _usedGpsCoords = true;
+    }
+    if (picked.house != null && picked.house!.isNotEmpty && _houseController.text.trim().isEmpty) {
+      _houseController.text = picked.house!;
+    }
+    if (picked.area != null && picked.area!.isNotEmpty) {
+      _areaController.text = picked.area!;
+    }
+    if (picked.city != null && picked.city!.isNotEmpty) {
+      _cityController.text = picked.city!;
+    }
+    if (picked.state != null && picked.state!.isNotEmpty) {
+      _stateController.text = picked.state!;
+    }
+    if (picked.pincode != null && picked.pincode!.isNotEmpty) {
+      _pincodeController.text = picked.pincode!;
+    }
+    setState(() {});
+
+    final label = [picked.area, picked.city]
+        .where((s) => s != null && s.isNotEmpty)
+        .join(', ');
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          label.isNotEmpty
+              ? 'Pinned location: $label'
+              : 'Map location selected successfully.',
+        ),
+        backgroundColor: AppColors.successGreen,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final storeProvider = context.watch<StoreDeliveryProvider>();
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.9,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        children: [
-          // Drag handle
-          Container(
-            margin: const EdgeInsets.only(top: 12, bottom: 8),
-            height: 4,
-            width: 40,
-            decoration: BoxDecoration(
-              color: AppColors.cardBorder,
-              borderRadius: BorderRadius.circular(2),
-            ),
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 120),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.only(bottom: viewInsetsBottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.9,
+        ),
+        child: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
-
-          // Header
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const KMartLogo(fontSize: 20, showTagline: false),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  onPressed: () => Navigator.of(context).pop(),
+          child: Column(
+            children: [
+              // Drag handle
+              Container(
+                margin: const EdgeInsets.only(top: 12, bottom: 8),
+                height: 4,
+                width: 40,
+                decoration: BoxDecoration(
+                  color: AppColors.cardBorder,
+                  borderRadius: BorderRadius.circular(2),
                 ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
+              ),
 
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(20),
+              // Header
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const KMartLogo(fontSize: 20, showTagline: false),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+
+              Expanded(
+                child: SingleChildScrollView(
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -318,179 +474,210 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 12),
 
-                  // Map visual card with Google Static Map & high-res tile fallback
-                  Container(
-                    height: 130,
-                    width: double.infinity,
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE8EDF5),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.cardBorder),
-                    ),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: CachedNetworkImage(
-                            imageUrl:
-                                'https://maps.googleapis.com/maps/api/staticmap?center=$_currentLat,$_currentLng&zoom=15&size=600x260&scale=2&markers=color:red%7C$_currentLat,$_currentLng&key=${AppConstants.googleMapsApiKey}',
-                            fit: BoxFit.cover,
-                            placeholder: (context, url) => CachedNetworkImage(
-                              imageUrl: _getMapTileUrl(_currentLat, _currentLng),
-                              fit: BoxFit.cover,
-                              placeholder: (context, url) => Container(
-                                color: const Color(0xFFE8EDF5),
-                                child: Center(
-                                  child: Icon(
-                                    Icons.map_rounded,
-                                    size: 56,
-                                    color: AppColors.navyDark.withValues(alpha: 0.2),
-                                  ),
-                                ),
-                              ),
-                              errorWidget: (context, url, error) => Container(
-                                color: const Color(0xFFE8EDF5),
-                                child: Center(
-                                  child: Icon(
-                                    Icons.map_rounded,
-                                    size: 56,
-                                    color: AppColors.navyDark.withValues(alpha: 0.2),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            errorWidget: (context, url, error) => CachedNetworkImage(
-                              imageUrl: _getMapTileUrl(_currentLat, _currentLng),
-                              fit: BoxFit.cover,
-                              placeholder: (context, url) => Container(
-                                color: const Color(0xFFE8EDF5),
-                              ),
-                              errorWidget: (context, url, err) => Container(
-                                color: const Color(0xFFE8EDF5),
-                                child: Center(
-                                  child: Icon(
-                                    Icons.map_rounded,
-                                    size: 56,
-                                    color: AppColors.navyDark.withValues(alpha: 0.2),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+                  // Select location on interactive Google Map button
+                  InkWell(
+                    onTap: _handleOpenMapPicker,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryRedLight.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppColors.primaryRed.withValues(alpha: 0.25),
                         ),
-                        // Central Location Pin Marker
-                        Center(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(
+                            Icons.location_on_rounded,
+                            color: AppColors.primaryRed,
+                            size: 24,
+                          ),
+                          SizedBox(width: 14),
+                          Expanded(
                             child: Column(
-                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(
-                                  Icons.location_on,
-                                  size: 36,
-                                  color: AppColors.primaryRed,
-                                ),
-                                Container(
-                                  width: 8,
-                                  height: 3,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.3),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        // Soft dark gradient overlay for tag contrast
-                        Positioned.fill(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.black.withValues(alpha: 0.2),
-                                  Colors.transparent,
-                                  Colors.black.withValues(alpha: 0.35),
-                                ],
-                                stops: const [0.0, 0.45, 1.0],
-                              ),
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          top: 10,
-                          right: 10,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.12),
-                                  blurRadius: 4,
-                                ),
-                              ],
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(
-                                  Icons.store_mall_directory_rounded,
-                                  color: AppColors.primaryRed,
-                                  size: 14,
-                                ),
-                                SizedBox(width: 4),
                                 Text(
-                                  'K MART Store • Baramati',
+                                  'Select location on map',
                                   style: TextStyle(
-                                    fontSize: 11,
                                     fontWeight: FontWeight.bold,
-                                    color: AppColors.textPrimary,
+                                    fontSize: 15,
+                                    color: AppColors.navyDark,
+                                  ),
+                                ),
+                                Text(
+                                  'Pin exact delivery spot & search street',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
                                   ),
                                 ),
                               ],
                             ),
                           ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: AppColors.primaryRed,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // Store service availability badge (dynamic active store)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.successLight,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.successGreen.withValues(alpha: 0.25)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.store_mall_directory_rounded,
+                          color: AppColors.successGreen,
+                          size: 18,
                         ),
-                        Positioned(
-                          bottom: 10,
-                          left: 10,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.successLight,
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.1),
-                                  blurRadius: 4,
-                                ),
-                              ],
-                            ),
-                            child: const Text(
-                              '✓ Delivery available at your location',
-                              style: TextStyle(
-                                color: AppColors.successGreen,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '✓ Delivery available • ${storeProvider.activeStore?.name ?? 'K MART Store'} (${storeProvider.selectedAddress?.city ?? 'Baramati'})',
+                            style: const TextStyle(
+                              color: AppColors.successGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 18),
+
+                  // Saved Addresses Quick Chooser
+                  if (storeProvider.addresses.isNotEmpty) ...[
+                    const Text(
+                      'Choose a saved address',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: AppColors.navyDark,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ...storeProvider.addresses.map((addr) {
+                      final isSelected = storeProvider.selectedAddress?.id == addr.id;
+                      return GestureDetector(
+                        onTap: () async {
+                          final allowed = await StoreCartGuard.confirmStoreSwitchIfNeeded(
+                            context,
+                            addr,
+                          );
+                          if (!allowed || !context.mounted) return;
+                          final storeName = storeProvider.activeStore?.name ?? 'K MART Store';
+                          Navigator.of(context).pop();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Delivering to ${addr.label} • Products updated for $storeName',
+                              ),
+                              backgroundColor: AppColors.successGreen,
+                            ),
+                          );
+                        },
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? AppColors.primaryRedLight.withValues(alpha: 0.35)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected ? AppColors.primaryRed : AppColors.cardBorder,
+                              width: isSelected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                addr.label == 'Work'
+                                    ? Icons.business_rounded
+                                    : Icons.home_rounded,
+                                color: isSelected ? AppColors.primaryRed : AppColors.navyDark,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          addr.label,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                            color: AppColors.textPrimary,
+                                          ),
+                                        ),
+                                        if (addr.isDefault) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.successLight,
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: const Text(
+                                              'Default',
+                                              style: TextStyle(
+                                                color: AppColors.successGreen,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      addr.fullAddressString,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                isSelected
+                                    ? Icons.radio_button_checked_rounded
+                                    : Icons.radio_button_off_rounded,
+                                color: isSelected ? AppColors.primaryRed : AppColors.textMuted,
+                                size: 20,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 10),
+                  ],
 
                   // Manual Address Form Header
                   const Text(
@@ -525,82 +712,141 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
                   ),
                   const SizedBox(height: 14),
 
-                  // Form Fields
-                  TextField(
-                    controller: _nameController,
-                    decoration: const InputDecoration(
-                      hintText: 'Customer / Receiver Full Name',
-                      prefixIcon: Icon(Icons.person_outline_rounded),
+                  // Validated Form Fields
+                  Form(
+                    key: _formKey,
+                    child: Column(
+                      children: [
+                        TextFormField(
+                          controller: _nameController,
+                          textCapitalization: TextCapitalization.words,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z\s]')),
+                          ],
+                          validator: (v) =>
+                              Validators.validatePersonName(v, fieldName: 'Full Name'),
+                          decoration: const InputDecoration(
+                            hintText: 'Customer / Receiver Full Name',
+                            prefixIcon: Icon(Icons.person_outline_rounded),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        TextFormField(
+                          controller: _houseController,
+                          scrollPadding: const EdgeInsets.only(bottom: 120),
+                          validator: (v) => Validators.validateAddressLine(
+                            v,
+                            fieldName: 'House / Flat / Building No.',
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'House / Flat / Building No.',
+                            prefixIcon: Icon(Icons.home_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        TextFormField(
+                          controller: _areaController,
+                          scrollPadding: const EdgeInsets.only(bottom: 120),
+                          onChanged: (_) => _usedGpsCoords = false,
+                          validator: (v) => Validators.validateAddressLine(
+                            v,
+                            fieldName: 'Area / Locality / Sector',
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Area / Locality / Sector',
+                            prefixIcon: Icon(Icons.location_city_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _landmarkController,
+                                scrollPadding: const EdgeInsets.only(bottom: 120),
+                                validator: (v) => Validators.validateAddressLine(
+                                  v,
+                                  fieldName: 'Landmark',
+                                  required: false,
+                                ),
+                                decoration: const InputDecoration(
+                                  hintText: 'Landmark (Optional)',
+                                  prefixIcon: Icon(Icons.flag_outlined),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextFormField(
+                                controller: _pincodeController,
+                                keyboardType: TextInputType.number,
+                                maxLength: 6,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                  LengthLimitingTextInputFormatter(6),
+                                ],
+                                scrollPadding: const EdgeInsets.only(bottom: 120),
+                                validator: Validators.validatePincode,
+                                decoration: const InputDecoration(
+                                  hintText: 'PIN Code',
+                                  counterText: '',
+                                  prefixIcon: Icon(Icons.pin_drop_outlined),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _cityController,
+                                textCapitalization: TextCapitalization.words,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z\s]')),
+                                ],
+                                scrollPadding: const EdgeInsets.only(bottom: 120),
+                                onChanged: (_) => _usedGpsCoords = false,
+                                validator: (v) => Validators.validateCityOrState(
+                                  v,
+                                  fieldName: 'City',
+                                ),
+                                decoration: const InputDecoration(
+                                  hintText: 'City',
+                                  prefixIcon: Icon(Icons.apartment_outlined),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextFormField(
+                                controller: _stateController,
+                                textCapitalization: TextCapitalization.words,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z\s]')),
+                                ],
+                                scrollPadding: const EdgeInsets.only(bottom: 120),
+                                validator: (v) => Validators.validateCityOrState(
+                                  v,
+                                  fieldName: 'State',
+                                ),
+                                decoration: const InputDecoration(
+                                  hintText: 'State',
+                                  prefixIcon: Icon(Icons.map_outlined),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: _houseController,
-                    decoration: const InputDecoration(
-                      hintText: 'House / Flat / Building No.',
-                      prefixIcon: Icon(Icons.home_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  TextField(
-                    controller: _areaController,
-                    decoration: const InputDecoration(
-                      hintText: 'Area / Locality / Sector',
-                      prefixIcon: Icon(Icons.location_city_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _landmarkController,
-                          decoration: const InputDecoration(
-                            hintText: 'Landmark (Optional)',
-                            prefixIcon: Icon(Icons.flag_outlined),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: _pincodeController,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            hintText: 'PIN Code',
-                            prefixIcon: Icon(Icons.pin_drop_outlined),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _cityController,
-                          decoration: const InputDecoration(
-                            hintText: 'City',
-                            prefixIcon: Icon(Icons.apartment_outlined),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: _stateController,
-                          decoration: const InputDecoration(
-                            hintText: 'State',
-                            prefixIcon: Icon(Icons.map_outlined),
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
                   const SizedBox(height: 12),
 
@@ -625,11 +871,13 @@ class _LocationSelectorSheetState extends State<LocationSelectorSheet> {
                     isLoading: storeProvider.isLoading,
                     onPressed: _handleSave,
                   ),
-                ],
+                    ],
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

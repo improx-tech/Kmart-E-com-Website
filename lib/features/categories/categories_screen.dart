@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../models/product_model.dart';
 import '../../providers/catalog_provider.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/skeleton_loader.dart';
@@ -110,23 +111,23 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           ),
           const Divider(height: 1),
 
-          // Product Grid
+          // Product Grid (with on-demand category loading + Related Products fallback when category has very few items)
           Expanded(
             child: NotificationListener<ScrollNotification>(
               onNotification: (ScrollNotification scrollInfo) {
-                if (!catalogProvider.isLoading &&
+                if (scrollInfo.metrics.axis == Axis.vertical &&
+                    !catalogProvider.isLoading &&
+                    !catalogProvider.isCategoryLoading &&
                     !catalogProvider.isFetchingMore &&
-                    scrollInfo.metrics.pixels >= scrollInfo.metrics.maxScrollExtent - 200) {
-                  // Fetch more when near the bottom
+                    scrollInfo.metrics.extentAfter < 450 &&
+                    catalogProvider.hasMoreForCategorySlug(catalogProvider.selectedCategorySlug)) {
                   catalogProvider.loadMoreProducts(
-                    categoryId: catalogProvider.selectedCategorySlug == 'all'
-                        ? null
-                        : categories.firstWhere((c) => c.slug == catalogProvider.selectedCategorySlug, orElse: () => categories.first).id,
+                    categorySlug: catalogProvider.selectedCategorySlug,
                   );
                 }
                 return false;
               },
-              child: catalogProvider.isLoading
+              child: (catalogProvider.isLoading || (catalogProvider.isCategoryLoading && products.isEmpty))
                   ? GridView.builder(
                       padding: const EdgeInsets.all(16),
                       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -155,24 +156,99 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                           builder: (context, constraints) {
                             final cardWidth = (constraints.maxWidth - 32 - 12) / 2;
                             final childAspectRatio = cardWidth / 324;
+                            final relatedProducts = catalogProvider.selectedCategorySlug != 'all' &&
+                                    !catalogProvider.isCategoryLoading &&
+                                    products.length < 8
+                                ? catalogProvider.relatedProductsForCategory(
+                                    catalogProvider.selectedCategorySlug,
+                                  )
+                                : <ProductModel>[];
 
-                            return GridView.builder(
-                              padding: const EdgeInsets.all(16),
-                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                childAspectRatio: childAspectRatio,
-                                crossAxisSpacing: 12,
-                                mainAxisSpacing: 12,
-                              ),
-                              itemCount: products.length,
-                              itemBuilder: (context, index) {
-                                return ProductCard(product: products[index]);
-                              },
+                            return CustomScrollView(
+                              slivers: [
+                                SliverPadding(
+                                  padding: const EdgeInsets.all(16),
+                                  sliver: SliverGrid(
+                                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 2,
+                                      childAspectRatio: childAspectRatio,
+                                      crossAxisSpacing: 12,
+                                      mainAxisSpacing: 12,
+                                    ),
+                                    delegate: SliverChildBuilderDelegate(
+                                      (context, index) => ProductCard(product: products[index]),
+                                      childCount: products.length,
+                                    ),
+                                  ),
+                                ),
+                                if (relatedProducts.isNotEmpty) ...[
+                                  const SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
+                                      child: Text(
+                                        'Related Products',
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                          color: AppColors.navyDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  SliverPadding(
+                                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                                    sliver: SliverGrid(
+                                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 2,
+                                        childAspectRatio: childAspectRatio,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
+                                      ),
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, index) => ProductCard(product: relatedProducts[index]),
+                                        childCount: relatedProducts.length,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (catalogProvider.hasMoreForCategorySlug(
+                                        catalogProvider.selectedCategorySlug) &&
+                                    !catalogProvider.isFetchingMore &&
+                                    !catalogProvider.isCategoryLoading)
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                                      child: Center(
+                                        child: OutlinedButton.icon(
+                                          onPressed: () {
+                                            catalogProvider.loadMoreProducts(
+                                              categorySlug: catalogProvider.selectedCategorySlug,
+                                            );
+                                          },
+                                          icon: const Icon(Icons.expand_more_rounded, size: 18),
+                                          label: const Text('Load More Products'),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: AppColors.primaryRed,
+                                            side: const BorderSide(color: AppColors.primaryRed),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             );
                           },
                         ),
             ),
           ),
+          if (catalogProvider.isFetchingMore || catalogProvider.isCategoryLoading)
+            const LinearProgressIndicator(
+              color: AppColors.primaryRed,
+              minHeight: 2.5,
+            ),
         ],
       ),
     );

@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -89,6 +90,26 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("SMS_ERROR", e.message, null)
+                    }
+                }
+                "openWhatsApp" -> {
+                    val rawPhone = call.argument<String>("phoneNumber") ?: "919975040003"
+                    val message = call.argument<String>("message") ?: ""
+                    try {
+                        val digitsOnly = rawPhone.replace(Regex("[^0-9]"), "")
+                        val waPhone = if (digitsOnly.length == 10) "91$digitsOnly" else digitsOnly
+                        val url = if (message.isNotEmpty()) {
+                            "https://wa.me/$waPhone?text=${Uri.encode(message)}"
+                        } else {
+                            "https://wa.me/$waPhone"
+                        }
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("WHATSAPP_ERROR", e.message, null)
                     }
                 }
                 "requestNotificationPermission" -> {
@@ -185,6 +206,31 @@ class MainActivity : FlutterActivity() {
                 }
                 "isLocationServiceEnabled" -> {
                     result.success(isLocationServiceEnabled())
+                }
+                "openLocationSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_ERROR", e.message, null)
+                    }
+                }
+                "openAppSettings" -> {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_ERROR", e.message, null)
+                    }
                 }
                 "getCurrentLocation" -> {
                     handleGetCurrentLocation(result)
@@ -343,7 +389,7 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED }
             if (pendingPermissionResult != null) {
                 pendingPermissionResult?.success(granted)
                 pendingPermissionResult = null

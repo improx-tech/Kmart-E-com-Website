@@ -1,5 +1,4 @@
 import '../core/config/env_config.dart';
-import '../core/constants/app_constants.dart';
 
 class ProductModel {
   final String id;
@@ -52,18 +51,34 @@ class ProductModel {
     ],
   });
 
+  bool get hasImage {
+    final clean = imageUrl.trim();
+    return clean.isNotEmpty && clean.toLowerCase() != 'null';
+  }
+
+  /// Actual discount percentage derived from MRP & sellingPrice when explicit discountPercent is 0.
+  int get effectiveDiscountPercent {
+    if (discountPercent > 0) return discountPercent;
+    if (mrp > sellingPrice && mrp > 0) {
+      return (((mrp - sellingPrice) / mrp) * 100).round();
+    }
+    return 0;
+  }
+
+  /// Exact fractional discount ratio for accurate sorting by discount.
+  double get effectiveDiscountRatio {
+    if (mrp > sellingPrice && mrp > 0) {
+      return (mrp - sellingPrice) / mrp;
+    }
+    return discountPercent / 100.0;
+  }
+
   static String resolveImage(String productName, String? rawUrl) {
-    if (rawUrl != null && rawUrl.trim().isNotEmpty) {
-      return rawUrl;
+    final trimmed = rawUrl?.trim() ?? '';
+    if (trimmed.isNotEmpty && trimmed.toLowerCase() != 'null') {
+      return trimmed;
     }
-    final lower = productName.toLowerCase();
-    for (final entry in AppConstants.productImageFallbacks) {
-      final keywords = (entry['keywords'] ?? '').split(',');
-      if (keywords.any((kw) => lower.contains(kw.trim()))) {
-        return entry['url'] ?? AppConstants.genericProductImageFallback;
-      }
-    }
-    return AppConstants.genericProductImageFallback;
+    return '';
   }
 
   static String categoryNameToSlug(String name) {
@@ -74,6 +89,43 @@ class ProductModel {
         .replaceAll(RegExp(r'[^a-z0-9-]'), '')
         .replaceAll(RegExp(r'-+'), '-')
         .replaceAll(RegExp(r'^-|-$'), '');
+  }
+
+  static final RegExp _snacksRegex = RegExp(
+    r'\b(coca|cola|pepsi|sprite|fanta|thums|frooti|maaza|slice|rasna|tang|drink|drinks|juice|juices|soda|tea|chai|coffee|biscuit|biscuits|cookie|cookies|cracker|crackers|rusk|khari|toffee|choco|chocolate|dairy milk|milkybar|milkbar|galaxy|mars|bournville|nutties|gems|5star|5 star|candy|jelly|wafer|wafers|chips|nacho|nachos|nacoz|nachoz|chiwda|chivda|bhujia|sev|namkeen|murukku|farsan|bhakarwadi|popcorn|noodle|noodles|maggi|pasta|penne|sauce|ketchup|soan papdi|ladu|laddu|mithai|kaju katari|sweets|sweet|khakhra|papad|snack|snacks|bournvita|horlicks|complan|oreo|parle|haldiram|cheda|chedas|chheda|chhedas)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _dairyRegex = RegExp(
+    r'\b(milk|cheese|butter|curd|dahi|paneer|ghee|egg|eggs|lassi|buttermilk|shrikhand|amrakhand|basundi|khoya|mawa|chitale|govardhan|taaza)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _dairyExcludeRegex = RegExp(
+    r'\b(milk\s+masala|peanut\s+butter|cocoa\s+butter)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _personalCareRegex = RegExp(
+    r'\b(soap|soaps|gel bar|handwash|hand wash|sanitizer|shampoo|conditioner|hair oil|indulekha|toothpaste|tooth paste|toothpowder|toothbrush|meswak|sensodyne|colgate|pepsodent|mouthwash|face wash|facewash|moisturizer|lotion|sunblock|sunscreen|talc|talcum|ponds|himalaya|nivea|vaseline|fair|glow|lakme|shaving|razor|deo|deodorant|perfume|sanitary|whisper|stayfree|diaper|pampers|fiama|dove|pears|santoor|dettol|lifebuoy|medimix|hamam|cinthol|tresemme|pantene|clinic|sunsilk|loreal|garnier|cold cream|face cream|skin cream|lip balm|kajal|serum|body wash|scrub|baby oil|baby lotion|baby shampoo|boroline|boroplus|vicco)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _householdRegex = RegExp(
+    r'\b(lizol|harpic|domex|colin|phenyl|cleaner|agarbatti|agarbati|dhoop|pooja|kapoor|kapur|camphor|diya|detergent|matik|matic|surf|ariel|tide|wheel|rin|henko|fab|vim|pril|dishwash|dish wash|scrubber|scotch|broom|mop|refill|foil|napkin|tissue|garbage|mosquito|good knight|all out|hit|mortein|odonil|odopic|freshener|comfort|ujala|bleach|matches|matchbox|battery|cell|bulb|pen|pencil|lock)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _fruitsVegRegex = RegExp(
+    r'\b(apple|banana|mango|orange|grape|grapes|guava|papaya|watermelon|pomegranate|lemon|lime|berries|berry|dates|anjeer|fig|figs|raisin|raisins|bedana|cherry|cheri|kiwi|pineapple|potato|tomato|onion|garlic|ginger|carrot|cabbage|cauliflower|capsicum|broccoli|spinach|palak|methi|coriander|kothimbir|cucumber|peas|matar|vegetable|vegetables|fruit|fruits)\b',
+    caseSensitive: false,
+  );
+
+  static String inferCategoryName(String productName) {
+    final normalized = productName.replaceAll(RegExp(r'[^a-zA-Z0-9\s]'), ' ');
+    if (_snacksRegex.hasMatch(normalized)) return 'Snacks & Beverages';
+    if (_dairyRegex.hasMatch(normalized) && !_dairyExcludeRegex.hasMatch(normalized)) {
+      return 'Dairy & Eggs';
+    }
+    if (_personalCareRegex.hasMatch(normalized)) return 'Personal Care';
+    if (_householdRegex.hasMatch(normalized)) return 'Household';
+    if (_fruitsVegRegex.hasMatch(normalized)) return 'Fruits & Vegetables';
+    return 'Groceries';
   }
 
   factory ProductModel.fromJson(Map<String, dynamic> json, {String? storeId}) {
@@ -87,102 +139,34 @@ class ProductModel {
     if (json['categories'] != null && json['categories'] is Map) {
       catName = json['categories']['name'] ?? 'Groceries';
     } else {
-      // Intelligently infer category based on product title keywords
-      final lowerName = (json['name'] ?? '').toString().toLowerCase();
-      if (lowerName.contains('coca') ||
-          lowerName.contains('cola') ||
-          lowerName.contains('pepsi') ||
-          lowerName.contains('drink') ||
-          lowerName.contains('juice') ||
-          lowerName.contains('tea') ||
-          lowerName.contains('coffee') ||
-          lowerName.contains('biscuit') ||
-          lowerName.contains('cookie') ||
-          lowerName.contains('toffee') ||
-          lowerName.contains('choco') ||
-          lowerName.contains('candy') ||
-          lowerName.contains('cashew') ||
-          lowerName.contains('wafer') ||
-          lowerName.contains('chips') ||
-          lowerName.contains('snack')) {
-        catName = 'Snacks & Beverages';
-      } else if (lowerName.contains('milk') ||
-          lowerName.contains('cheese') ||
-          lowerName.contains('butter') ||
-          lowerName.contains('curd') ||
-          lowerName.contains('paneer') ||
-          lowerName.contains('ghee') ||
-          lowerName.contains('egg') ||
-          lowerName.contains('amul')) {
-        catName = 'Dairy & Eggs';
-      } else if (lowerName.contains('cream') ||
-          lowerName.contains('soap') ||
-          lowerName.contains('handwash') ||
-          lowerName.contains('shampoo') ||
-          lowerName.contains('paste') ||
-          lowerName.contains('lotion') ||
-          lowerName.contains('ponds') ||
-          lowerName.contains('lifebuoy') ||
-          lowerName.contains('face') ||
-          lowerName.contains('beauty')) {
-        catName = 'Personal Care';
-      } else if (lowerName.contains('lizol') ||
-          lowerName.contains('agarbatti') ||
-          lowerName.contains('detergent') ||
-          lowerName.contains('cleaner') ||
-          lowerName.contains('harpic') ||
-          lowerName.contains('surf') ||
-          lowerName.contains('lock') ||
-          lowerName.contains('snap') ||
-          lowerName.contains('laser') ||
-          lowerName.contains('pooja') ||
-          lowerName.contains('dish')) {
-        catName = 'Household';
-      } else if (lowerName.contains('apple') ||
-          lowerName.contains('banana') ||
-          lowerName.contains('potato') ||
-          lowerName.contains('tomato') ||
-          lowerName.contains('onion') ||
-          lowerName.contains('vegetable') ||
-          lowerName.contains('fruit')) {
-        catName = 'Fruits & Vegetables';
-      } else {
-        catName = 'Groceries';
-      }
+      catName = inferCategoryName((json['name'] ?? '').toString());
     }
 
     final targetStoreId = storeId ?? EnvConfig.defaultStoreId;
     int stock = 0;
-    if (json['inventory'] != null) {
+    if (json['stock_quantity'] != null) {
+      stock = (json['stock_quantity'] as num?)?.toInt() ?? 0;
+    } else if (json['inventory'] != null) {
       if (json['inventory'] is List) {
         final invList = json['inventory'] as List;
-        final match = invList.firstWhere(
-          (inv) => inv is Map && inv['store_id'] == targetStoreId,
-          orElse: () => null,
-        );
-        if (match != null && match is Map) {
-          stock = (match['stock_quantity'] as num?)?.toInt() ?? 0;
-        } else if (invList.isNotEmpty) {
-          stock = invList.fold<int>(0, (sum, inv) {
-            if (inv is Map) {
-              return sum + ((inv['stock_quantity'] as num?)?.toInt() ?? 0);
-            }
-            return sum;
-          });
+        for (final inv in invList) {
+          if (inv is Map && inv['store_id'] == targetStoreId) {
+            stock = (inv['stock_quantity'] as num?)?.toInt() ?? 0;
+            break;
+          }
         }
       } else if (json['inventory'] is Map) {
-        stock = (json['inventory']['stock_quantity'] as num?)?.toInt() ?? 0;
+        final invMap = json['inventory'] as Map;
+        if (invMap['store_id'] == null || invMap['store_id'] == targetStoreId) {
+          stock = (invMap['stock_quantity'] as num?)?.toInt() ?? 0;
+        }
       }
-    } else if (json['stock_quantity'] != null) {
-      stock = (json['stock_quantity'] as num?)?.toInt() ?? 0;
-    } else {
-      stock = 0;
     }
 
     final rawName = (json['name'] ?? 'Grocery Product').toString();
     // Clean up leading dots/symbols like .AMUL CHEESE or ..DHANA DAL
     final prodName = rawName.replaceAll(RegExp(r'^[\.\s\-_]+'), '').trim();
-    final img = resolveImage(prodName, json['image_url']);
+    final img = resolveImage(prodName, json['image_url']?.toString());
 
     // Infer brand from name if null
     String inferredBrand = (json['brand'] ?? '').toString().trim();
@@ -243,6 +227,45 @@ class ProductModel {
       inStock: stock >= 5,
       rating: 4.7,
       reviewCount: 124,
+    );
+  }
+
+  ProductModel copyWith({
+    double? sellingPrice,
+    double? mrp,
+    int? discountPercent,
+    int? stockQuantity,
+    bool? active,
+  }) {
+    final nextMrp = mrp ?? this.mrp;
+    final nextPrice = sellingPrice ?? this.sellingPrice;
+    final nextDiscount = discountPercent ??
+        ((nextMrp > nextPrice && nextMrp > 0)
+            ? (((nextMrp - nextPrice) / nextMrp) * 100).round()
+            : 0);
+
+    return ProductModel(
+      id: id,
+      sku: sku,
+      barcode: barcode,
+      name: name,
+      brand: brand,
+      categoryId: categoryId,
+      categoryName: categoryName,
+      categorySlug: categorySlug,
+      description: description,
+      mrp: nextMrp,
+      sellingPrice: nextPrice,
+      discountPercent: nextDiscount,
+      taxPercent: taxPercent,
+      weightUnit: weightUnit,
+      imageUrl: imageUrl,
+      active: active ?? this.active,
+      stockQuantity: stockQuantity ?? this.stockQuantity,
+      inStock: (stockQuantity ?? this.stockQuantity) >= 5,
+      rating: rating,
+      reviewCount: reviewCount,
+      highlights: highlights,
     );
   }
 

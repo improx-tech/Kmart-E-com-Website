@@ -13,7 +13,7 @@ class PlatformLauncherService {
   static Future<bool> openPlayStore({String? packageName}) async {
     try {
       final success = await _channel.invokeMethod<bool>('openPlayStore', {
-        'packageName': packageName ?? 'com.kmart.kmart_customer',
+        'packageName': packageName ?? 'kmart.app',
       });
       return success ?? false;
     } catch (e) {
@@ -47,6 +47,23 @@ class PlatformLauncherService {
       return success ?? false;
     } catch (e) {
       debugPrint('[PlatformLauncherService] openSms error: $e');
+      return false;
+    }
+  }
+
+  /// Open WhatsApp customer support chat (+91 9975040003)
+  static Future<bool> openWhatsApp({
+    String phoneNumber = '919975040003',
+    String? message,
+  }) async {
+    try {
+      final success = await _channel.invokeMethod<bool>('openWhatsApp', {
+        'phoneNumber': phoneNumber,
+        'message': message ?? 'Hello K MART Support, I need assistance with my order.',
+      });
+      return success ?? false;
+    } catch (e) {
+      debugPrint('[PlatformLauncherService] openWhatsApp error: $e');
       return false;
     }
   }

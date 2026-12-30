@@ -38,6 +38,7 @@ class OrderService {
     required double total,
     required String paymentMethod, // 'ONLINE' or 'COD'
     required String orderType, // 'DELIVERY' or 'PICKUP'
+    String? storeId,
     String? deliverySlotId,
     String? scheduledDeliveryDate,
     String? deliverySlotTime,
@@ -89,8 +90,8 @@ class OrderService {
         validAddressId = address.id;
         try {
           await _supabase.from('addresses').update({
-            'latitude': 18.1508,
-            'longitude': 74.5779,
+            'latitude': address.latitude,
+            'longitude': address.longitude,
           }).eq('id', validAddressId);
         } catch (_) {}
       } else {
@@ -107,8 +108,8 @@ class OrderService {
                 'city': address.city.isNotEmpty ? address.city : 'Baramati',
                 'state': address.state.isNotEmpty ? address.state : 'Maharashtra',
                 'pincode': address.pincode.isNotEmpty ? address.pincode : '413102',
-                'latitude': 18.1508,
-                'longitude': 74.5779,
+                'latitude': address.latitude,
+                'longitude': address.longitude,
                 'is_default': address.isDefault,
               })
               .select('id')
@@ -158,8 +159,10 @@ class OrderService {
       } catch (_) {}
     }
 
-    // Resolve store ID
-    String validStoreId = EnvConfig.defaultStoreId;
+    // Resolve store ID (respect active store chosen for customer/address)
+    String validStoreId = (storeId != null && _isUuid(storeId))
+        ? storeId.trim()
+        : EnvConfig.defaultStoreId;
     try {
       final storeCheck = await _supabase.from('stores').select('id').eq('id', validStoreId).maybeSingle();
       if (storeCheck == null) {

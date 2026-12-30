@@ -188,9 +188,23 @@ class NeedHelpFaqSheet extends StatelessWidget {
                               children: [
                                 Expanded(
                                   child: ElevatedButton.icon(
+                                    onPressed: () => PlatformLauncherService.openWhatsApp(),
+                                    icon: const Icon(Icons.chat_rounded, size: 15),
+                                    label: const Text('WhatsApp', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0xFF25D366),
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(vertical: 8),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: ElevatedButton.icon(
                                     onPressed: () => PlatformLauncherService.makePhoneCall('+919975040003'),
-                                    icon: const Icon(Icons.call_rounded, size: 16),
-                                    label: const Text('Call Us', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                    icon: const Icon(Icons.call_rounded, size: 15),
+                                    label: const Text('Call Us', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: AppColors.primaryRed,
                                       foregroundColor: Colors.white,
@@ -199,12 +213,12 @@ class NeedHelpFaqSheet extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 10),
+                                const SizedBox(width: 8),
                                 Expanded(
                                   child: OutlinedButton.icon(
                                     onPressed: () => PlatformLauncherService.openSms('+919975040003', message: 'Hello K MART, I need support with my order.'),
-                                    icon: const Icon(Icons.sms_rounded, size: 16),
-                                    label: const Text('Send SMS', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                    icon: const Icon(Icons.sms_rounded, size: 15),
+                                    label: const Text('SMS', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: AppColors.navyDark,
                                       side: const BorderSide(color: AppColors.navyDark),
@@ -221,6 +235,29 @@ class NeedHelpFaqSheet extends StatelessWidget {
                     ),
                   );
                 },
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () => PlatformLauncherService.openWhatsApp(),
+                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+                  label: const Text(
+                    'Chat with K MART on WhatsApp',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF25D366),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
               ),
             ),
           ],

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/store_guard.dart';
+import '../../core/utils/validators.dart';
 import '../../models/customer_model.dart';
 import '../../models/delivery_slot_model.dart';
 import '../../models/order_model.dart';
@@ -11,8 +13,10 @@ import '../../providers/cart_provider.dart';
 import '../../providers/orders_provider.dart';
 import '../../providers/store_delivery_provider.dart';
 import '../../providers/notification_provider.dart';
+import '../../services/product_service.dart';
 import '../../widgets/kmart_button.dart';
 import '../../widgets/kmart_logo.dart';
+import '../../widgets/kmart_network_image.dart';
 import '../../widgets/need_help_faq_sheet.dart';
 import '../location/location_selector_sheet.dart';
 import '../orders/order_success_screen.dart';
@@ -102,10 +106,34 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
 
   void _nextStep() {
     if (_currentStep == 1) {
-      if (_nameController.text.trim().isEmpty) {
+      final nameError = Validators.validatePersonName(
+        _nameController.text,
+        fieldName: 'Full Name',
+      );
+      if (nameError != null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please enter your full name'),
+          SnackBar(
+            content: Text(nameError),
+            backgroundColor: AppColors.primaryRed,
+          ),
+        );
+        return;
+      }
+      final emailError = Validators.validateEmail(_emailController.text);
+      if (emailError != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(emailError),
+            backgroundColor: AppColors.primaryRed,
+          ),
+        );
+        return;
+      }
+      final dobError = Validators.validateDobOptional(_dobController.text);
+      if (dobError != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(dobError),
             backgroundColor: AppColors.primaryRed,
           ),
         );
@@ -153,17 +181,8 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
   }
 
   void _previousStep() {
-    final authProvider = context.read<AuthProvider>();
-    final customer = authProvider.currentCustomer;
-    final hasExistingProfile = authProvider.isLoggedIn &&
-        customer?.name != null &&
-        customer!.name!.isNotEmpty &&
-        customer.name != 'Customer';
-
-    if (_currentStep > 2) {
+    if (_currentStep > 1) {
       setState(() => _currentStep--);
-    } else if (_currentStep == 2 && !hasExistingProfile) {
-      setState(() => _currentStep = 1);
     } else {
       Navigator.of(context).pop();
     }
@@ -209,6 +228,102 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
       name: address.fullName.isNotEmpty ? address.fullName : 'Customer',
     );
     final isPickup = _fulfillmentType == 'PICKUP';
+    final activeStoreId = storeProvider.activeStore?.id;
+    final hideLimit = storeProvider.stockHideLimit;
+    final productService = ProductService();
+
+    // 1. Re-verify active store stock strictly above hideLimit before payment/order
+    if (activeStoreId != null && activeStoreId.isNotEmpty) {
+      final liveStock = await productService.fetchLiveStoreStock(
+        cartProvider.items.map((it) => it.product.id).toList(),
+        storeId: activeStoreId,
+      );
+      if (liveStock.isNotEmpty) {
+        final stockNotices = await cartProvider.syncStoreInventory(
+          liveStock,
+          hideLimit: hideLimit,
+        );
+        if (!mounted) return;
+        if (stockNotices.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Updated cart for ${storeProvider.activeStore?.name ?? 'selected store'}: ${stockNotices.take(2).join(', ')}',
+              ),
+              backgroundColor: AppColors.primaryRed,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+          if (cartProvider.isEmpty) return;
+        }
+      }
+    }
+
+    // 2. Re-verify live selling prices from Supabase before initiating payment/order
+    final livePrices = await productService.fetchLiveSellingPrices(
+      cartProvider.items.map((it) => it.product.id).toList(),
+    );
+    final priceChanges = await cartProvider.syncLivePrices(livePrices);
+    if (!mounted) return;
+
+    if (priceChanges.isNotEmpty) {
+      final newTotal = cartProvider.calculateGrandTotal(isPickup: isPickup);
+      final proceed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text(
+            'Prices Updated',
+            style: TextStyle(fontWeight: FontWeight.bold, color: AppColors.navyDark),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Some item prices were updated in the store catalog:',
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              ...priceChanges.map(
+                (change) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '• $change',
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Updated Total: ${CurrencyFormatter.format(newTotal)}',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w900,
+                  color: AppColors.primaryRed,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Review Order'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryRed,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Accept & Pay'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true || !mounted) return;
+    }
+
     final subtotal = cartProvider.itemTotal;
     final delFee = cartProvider.calculateDeliveryFee(isPickup: isPickup);
     final total = cartProvider.calculateGrandTotal(isPickup: isPickup);
@@ -222,6 +337,7 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
         deliveryFee: delFee,
         total: total,
         orderType: _fulfillmentType,
+        storeId: activeStoreId,
         deliverySlotId: slot?.id,
         scheduledDeliveryDate: slot?.slotDate,
         deliverySlotTime: slot?.timeRange,
@@ -261,6 +377,7 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
         deliveryFee: delFee,
         total: total,
         orderType: _fulfillmentType,
+        storeId: activeStoreId,
         deliverySlotId: slot?.id,
         scheduledDeliveryDate: slot?.slotDate,
         deliverySlotTime: slot?.timeRange,
@@ -311,8 +428,14 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
     final isPickup = _fulfillmentType == 'PICKUP';
     final totalAmount = cartProvider.calculateGrandTotal(isPickup: isPickup);
 
-    return Scaffold(
-      backgroundColor: Colors.white,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _previousStep();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.white,
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
@@ -410,6 +533,7 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -479,8 +603,12 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
         ),
         const SizedBox(height: 6),
-        TextField(
+        TextFormField(
           controller: _nameController,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z\s]')),
+          ],
+          textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(
             hintText: 'Enter your full name',
             prefixIcon: Icon(Icons.person_outline_rounded),
@@ -540,10 +668,17 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
         ),
         const SizedBox(height: 6),
-        TextField(
+        TextFormField(
           controller: _dobController,
+          keyboardType: TextInputType.datetime,
+          maxLength: 10,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9/\-]')),
+            LengthLimitingTextInputFormatter(10),
+          ],
           decoration: const InputDecoration(
-            hintText: 'DD / MM / YYYY',
+            hintText: 'DD/MM/YYYY',
+            counterText: '',
             prefixIcon: Icon(Icons.calendar_today_outlined),
           ),
         ),
@@ -771,7 +906,16 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
                     value: addr.id,
                     groupValue: selectedAddress?.id,
                     activeColor: AppColors.primaryRed,
-                    onChanged: (_) => storeProvider.selectAddress(addr),
+                    onChanged: (_) async {
+                      final cartProv = context.read<CartProvider>();
+                      final switched = await StoreCartGuard.confirmStoreSwitchIfNeeded(
+                        context,
+                        addr,
+                      );
+                      if (switched && cartProv.isEmpty && mounted) {
+                        Navigator.of(context).pop();
+                      }
+                    },
                   ),
                 ],
               ),
@@ -789,26 +933,26 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: AppColors.primaryRed.withValues(alpha: 0.3)),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Icon(Icons.store_mall_directory_outlined, color: AppColors.primaryRed),
-                    SizedBox(width: 8),
+                    const Icon(Icons.store_mall_directory_outlined, color: AppColors.primaryRed),
+                    const SizedBox(width: 8),
                     Text(
-                      'K MART Store',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                      storeProvider.activeStore?.name ?? 'K MART Store',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                     ),
                   ],
                 ),
-                SizedBox(height: 8),
+                const SizedBox(height: 8),
                 Text(
-                  '123 Supermarket Road, Main City Center',
-                  style: TextStyle(fontSize: 13, color: AppColors.textPrimary),
+                  storeProvider.activeStore?.address ?? 'Baramati, Maharashtra 413102',
+                  style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
                 ),
-                SizedBox(height: 4),
-                Text(
+                const SizedBox(height: 4),
+                const Text(
                   'Collect your items anytime between 10 AM and 8 PM.',
                   style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
                 ),
@@ -1098,10 +1242,9 @@ class _CheckoutFlowScreenState extends State<CheckoutFlowScreen> {
                     width: 48,
                     height: 48,
                     color: AppColors.background,
-                    child: CachedNetworkImage(
+                    child: KMartNetworkImage(
                       imageUrl: p.imageUrl,
                       fit: BoxFit.contain,
-                      errorWidget: (_, __, ___) => const Icon(Icons.shopping_bag),
                     ),
                   ),
                 ),

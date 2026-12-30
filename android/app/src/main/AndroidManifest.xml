@@ -35,7 +35,7 @@
             android:value="2" />
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyAJwNfFhAAIHahvaJAQBAgGVTUh6egXSLE" />
+            android:value="AIzaSyD39z8MAiKuTablGnpZsnrL3jUJKHdfP0o" />
     </application>
     <queries>
         <!-- Allows opening phone dialer safely without sensitive CALL_PHONE permission -->

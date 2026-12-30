@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/store_guard.dart';
+import '../../models/product_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/cart_provider.dart';
+import '../../providers/catalog_provider.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/kmart_button.dart';
+import '../../widgets/kmart_network_image.dart';
 import '../auth/login_screen.dart';
 import '../checkout/checkout_flow_screen.dart';
 import '../location/location_selector_sheet.dart';
 import '../navigation/main_navigation_shell.dart';
+import '../products/product_details_screen.dart';
 import '../../providers/orders_provider.dart';
 import '../../providers/store_delivery_provider.dart';
 
@@ -22,6 +26,45 @@ class CartScreen extends StatefulWidget {
 }
 
 class _CartScreenState extends State<CartScreen> {
+  final ScrollController _scrollController = ScrollController();
+  List<ProductModel> _cachedSuggestions = [];
+  int _lastCatalogCountForSuggestions = -1;
+  String _lastStoreIdForSuggestions = '';
+
+  List<ProductModel> _getStableSuggestions(
+    CatalogProvider catalogProvider,
+    CartProvider cartProvider,
+  ) {
+    final all = catalogProvider.allProducts;
+    final storeId = catalogProvider.activeStoreId;
+    final hideLimit = catalogProvider.hideLimit;
+    if (_cachedSuggestions.isEmpty ||
+        _lastCatalogCountForSuggestions != all.length ||
+        _lastStoreIdForSuggestions != storeId) {
+      _lastCatalogCountForSuggestions = all.length;
+      _lastStoreIdForSuggestions = storeId;
+      final cartIds = cartProvider.items.map((e) => e.product.id.trim()).toSet();
+      final cartCatSlugs = cartProvider.items.map((e) => e.product.categorySlug).toSet();
+      final candidates = all
+          .where((p) => p.stockQuantity > hideLimit && p.hasImage && !cartIds.contains(p.id.trim()))
+          .toList();
+      candidates.sort((a, b) {
+        final aSameCat = cartCatSlugs.contains(a.categorySlug) ? 1 : 0;
+        final bSameCat = cartCatSlugs.contains(b.categorySlug) ? 1 : 0;
+        if (aSameCat != bSameCat) return bSameCat.compareTo(aSameCat);
+        return b.effectiveDiscountPercent.compareTo(a.effectiveDiscountPercent);
+      });
+      _cachedSuggestions = candidates.take(10).toList();
+    }
+    return _cachedSuggestions;
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -144,6 +187,8 @@ class _CartScreenState extends State<CartScreen> {
         ],
       ),
       body: SingleChildScrollView(
+        key: const PageStorageKey('cart_scroll'),
+        controller: _scrollController,
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -175,13 +220,9 @@ class _CartScreenState extends State<CartScreen> {
                           width: 68,
                           height: 68,
                           color: AppColors.background,
-                          child: CachedNetworkImage(
+                          child: KMartNetworkImage(
                             imageUrl: product.imageUrl,
                             fit: BoxFit.contain,
-                            errorWidget: (_, __, ___) => const Icon(
-                              Icons.shopping_bag_outlined,
-                              color: AppColors.textMuted,
-                            ),
                           ),
                         ),
                       ),
@@ -279,10 +320,23 @@ class _CartScreenState extends State<CartScreen> {
                                     minHeight: 28,
                                   ),
                                   onPressed: () {
-                                    cartProvider.updateQuantity(
+                                    final updated = cartProvider.updateQuantity(
                                       product.id,
                                       cartItem.quantity + 1,
                                     );
+                                    if (!updated) {
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                              'Maximum ${CartProvider.maxQuantityPerProduct} units allowed per item',
+                                            ),
+                                            duration: Duration(seconds: 2),
+                                            behavior: SnackBarBehavior.floating,
+                                          ),
+                                        );
+                                    }
                                   },
                                 ),
                               ],
@@ -461,11 +515,54 @@ class _CartScreenState extends State<CartScreen> {
                 );
               },
             ),
-            const SizedBox(height: 100),
+            // Customers Also Bought Cross-Sell Strip (stable list, never reloads/shifts on +Add)
+            Consumer<CatalogProvider>(
+              builder: (context, catalogProvider, _) {
+                final suggestions = _getStableSuggestions(catalogProvider, cartProvider);
+                if (suggestions.isEmpty) return const SizedBox.shrink();
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 18),
+                    const Row(
+                      children: [
+                        Icon(Icons.auto_awesome_rounded, size: 18, color: AppColors.primaryRed),
+                        SizedBox(width: 6),
+                        Text(
+                          'Customers Also Bought',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.navyDark,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 194,
+                      child: ListView.separated(
+                        key: const PageStorageKey('cart_cross_sell'),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: suggestions.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 10),
+                        itemBuilder: (context, index) => _buildCrossSellCard(
+                          context,
+                          suggestions[index],
+                          cartProvider,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 20),
           ],
         ),
       ),
-      bottomSheet: Container(
+      bottomNavigationBar: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: Colors.white,
@@ -532,6 +629,173 @@ class _CartScreenState extends State<CartScreen> {
                           }
                         },
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCrossSellCard(
+    BuildContext context,
+    ProductModel product,
+    CartProvider cartProvider,
+  ) {
+    return Container(
+      width: 140,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ProductDetailsScreen(product: product),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  height: 76,
+                  width: double.infinity,
+                  color: AppColors.background,
+                  child: KMartNetworkImage(
+                    imageUrl: product.imageUrl,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                product.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                  height: 1.2,
+                ),
+              ),
+              const Spacer(),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    CurrencyFormatter.format(product.sellingPrice),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.navyDark,
+                    ),
+                  ),
+                  Builder(
+                    builder: (context) {
+                      final inCartQty = cartProvider.getQuantity(product.id);
+                      if (inCartQty > 0) {
+                        return Container(
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryRed,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                onTap: () => cartProvider.updateQuantity(
+                                  product.id,
+                                  inCartQty - 1,
+                                ),
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  child: Icon(Icons.remove, size: 13, color: Colors.white),
+                                ),
+                              ),
+                              Text(
+                                '$inCartQty',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              InkWell(
+                                onTap: () {
+                                  final updated = cartProvider.updateQuantity(
+                                    product.id,
+                                    inCartQty + 1,
+                                  );
+                                  if (!updated) {
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Maximum ${CartProvider.maxQuantityPerProduct} units allowed per item',
+                                          ),
+                                          duration: Duration(seconds: 2),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                  }
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  child: Icon(Icons.add, size: 13, color: Colors.white),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }
+
+                      return SizedBox(
+                        height: 28,
+                        child: OutlinedButton(
+                          onPressed: () async {
+                            final added = await StoreCartGuard.addProductSafely(context, product);
+                            if (!added && context.mounted && cartProvider.getQuantity(product.id) >= CartProvider.maxQuantityPerProduct) {
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Maximum ${CartProvider.maxQuantityPerProduct} units allowed per item',
+                                    ),
+                                    duration: Duration(seconds: 2),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                            }
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.primaryRed,
+                            side: const BorderSide(color: AppColors.primaryRed),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          child: const Text(
+                            '+ Add',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
             ],
           ),

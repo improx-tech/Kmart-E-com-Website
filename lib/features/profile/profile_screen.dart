@@ -12,6 +12,7 @@ import '../../providers/cart_provider.dart';
 import '../../providers/store_delivery_provider.dart';
 import '../../providers/notification_provider.dart';
 import '../../services/app_update_service.dart';
+import '../../services/platform_launcher_service.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -115,6 +116,14 @@ class ProfileScreen extends StatelessWidget {
                         ),
                         const Divider(height: 1, indent: 56),
                         _buildMenuItem(
+                          icon: Icons.chat_rounded,
+                          title: 'WhatsApp Support',
+                          subtitle: 'Instant chat with K MART (+91 99750 40003)',
+                          iconColor: const Color(0xFF25D366),
+                          onTap: () => PlatformLauncherService.openWhatsApp(),
+                        ),
+                        const Divider(height: 1, indent: 56),
+                        _buildMenuItem(
                           icon: Icons.lock_outline_rounded,
                           title: 'Change Password',
                           subtitle: 'Update your account login password',
@@ -138,8 +147,8 @@ class ProfileScreen extends StatelessWidget {
                         const Divider(height: 1, indent: 56),
                         _buildMenuItem(
                           icon: Icons.policy_outlined,
-                          title: 'Terms & Privacy Policy',
-                          subtitle: 'Terms of service, refund & privacy',
+                          title: 'About & Store Policies',
+                          subtitle: 'About K MART, shipping, returns, cancellation & privacy',
                           onTap: () {
                             Navigator.of(context).push(
                               MaterialPageRoute(
