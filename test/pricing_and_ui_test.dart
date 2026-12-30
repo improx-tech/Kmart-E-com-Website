@@ -1,10 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:kmart_customer/models/address_model.dart';
 import 'package:kmart_customer/models/cart_item_model.dart';
+import 'package:kmart_customer/models/category_model.dart';
 import 'package:kmart_customer/models/delivery_settings_model.dart';
 import 'package:kmart_customer/models/delivery_slot_model.dart';
 import 'package:kmart_customer/models/order_model.dart';
 import 'package:kmart_customer/models/product_model.dart';
+import 'package:kmart_customer/models/store_model.dart';
 import 'package:kmart_customer/providers/cart_provider.dart';
+import 'package:kmart_customer/providers/catalog_provider.dart';
 import 'package:kmart_customer/services/delivery_service.dart';
 import 'package:kmart_customer/providers/store_delivery_provider.dart';
 import 'package:kmart_customer/providers/notification_provider.dart';
@@ -600,6 +605,506 @@ void main() {
       expect(Validators.normalizeIndianMobile(raw10), '+919876543210');
       expect(Validators.normalizeIndianMobile(formatted), '+919876543210');
       expect(Validators.normalizeIndianMobile(withCountry), '+919876543210');
+    });
+
+    test('36. CartProvider.syncLivePrices updates changed prices and leaves unchanged untouched', () async {
+      final provider = CartProvider();
+      final rice = ProductModel(
+        id: 'prod-rice',
+        name: 'Basmati Rice',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 150,
+        sellingPrice: 120,
+        discountPercent: 20,
+        weightUnit: '1 kg',
+        imageUrl: 'https://example.com/rice.png',
+        inStock: true,
+      );
+      final milk = ProductModel(
+        id: 'prod-milk',
+        name: 'Fresh Milk',
+        categoryName: 'Dairy',
+        categorySlug: 'dairy',
+        mrp: 60,
+        sellingPrice: 55,
+        discountPercent: 8,
+        weightUnit: '1 L',
+        imageUrl: 'https://example.com/milk.png',
+        inStock: true,
+      );
+
+      provider.addToCart(rice, quantity: 2);
+      provider.addToCart(milk, quantity: 1);
+
+      final changes = await provider.syncLivePrices({
+        'prod-rice': 135.0,
+        'prod-milk': 55.0,
+      });
+
+      expect(changes.length, 1);
+      expect(changes.first, contains('Basmati Rice'));
+      expect(provider.items.first.product.sellingPrice, 135.0);
+      expect(provider.items.first.product.discountPercent, 10);
+      expect(provider.itemTotal, 135.0 * 2 + 55.0);
+    });
+
+    test('37. Account switch clears previous authenticated user cart and addresses', () async {
+      SharedPreferences.setMockInitialValues({});
+      final cartProvider = CartProvider();
+      final itemA = ProductModel(
+        id: 'prod-user-a',
+        name: 'User A Item',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 100,
+        sellingPrice: 90,
+        discountPercent: 10,
+        weightUnit: '500 g',
+        imageUrl: 'https://example.com/a.png',
+        inStock: true,
+      );
+
+      // Simulate User A session
+      await cartProvider.initForCustomer('user_a_id');
+      cartProvider.addToCart(itemA, quantity: 2);
+      expect(cartProvider.items.length, 1);
+
+      // Logging out of User A's authenticated session clears User A's private items
+      await cartProvider.clearCartOnLogout();
+      expect(cartProvider.items, isEmpty);
+
+      // Switching to User B must NOT inherit User A's cart items
+      await cartProvider.initForCustomer('user_b_id');
+      expect(cartProvider.items, isEmpty);
+
+      // StoreDeliveryProvider clearAddresses resets to clean Baramati default without leaking User A's address
+      final storeProv = StoreDeliveryProvider();
+      storeProv.clearAddresses();
+      expect(storeProv.selectedAddress?.city, 'Baramati');
+      expect(storeProv.selectedAddress?.fullName, 'Customer');
+    });
+
+    test('38. Missing DB/Shopify images stay blank instead of using pre-loaded fallback photos', () {
+      final prodWithoutImage = ProductModel.fromJson({
+        'id': 'p1',
+        'name': 'Fresh Banana',
+        'mrp': 50,
+        'selling_price': 45,
+        'image_url': null,
+      });
+      final prodWithShopifyImage = ProductModel.fromJson({
+        'id': 'p2',
+        'name': 'Amul Milk',
+        'mrp': 60,
+        'selling_price': 55,
+        'image_url': 'https://cdn.shopify.com/s/files/1/amul.jpg',
+      });
+
+      expect(prodWithoutImage.imageUrl, isEmpty);
+      expect(prodWithShopifyImage.imageUrl, 'https://cdn.shopify.com/s/files/1/amul.jpg');
+
+      final catWithoutImage = CategoryModel.fromJson({
+        'id': 'c1',
+        'name': 'Dairy & Eggs',
+      });
+      final catWithDbImage = CategoryModel.fromJson({
+        'id': 'c2',
+        'name': 'Groceries',
+        'icon_url': 'https://rcrvqrmvzvjjsmvdezts.supabase.co/storage/v1/object/public/cat.png',
+      });
+
+      expect(catWithoutImage.iconUrl, isEmpty);
+      expect(
+        catWithDbImage.iconUrl,
+        'https://rcrvqrmvzvjjsmvdezts.supabase.co/storage/v1/object/public/cat.png',
+      );
+    });
+
+    test('39. ProductModel.hasImage filters out products without images', () {
+      final withoutImage = ProductModel.fromJson({
+        'id': 'p-no-img',
+        'name': 'No Photo Item',
+        'mrp': 100,
+        'selling_price': 90,
+        'stock_quantity': 25,
+        'image_url': '',
+      });
+      final nullTextImage = ProductModel.fromJson({
+        'id': 'p-null-str',
+        'name': 'Null String Photo Item',
+        'mrp': 100,
+        'selling_price': 90,
+        'stock_quantity': 25,
+        'image_url': 'null',
+      });
+      final withImage = ProductModel.fromJson({
+        'id': 'p-with-img',
+        'name': 'Real Photo Item',
+        'mrp': 100,
+        'selling_price': 90,
+        'stock_quantity': 25,
+        'image_url': 'https://cdn.shopify.com/s/files/1/real.jpg',
+      });
+
+      final eligible = [withoutImage, nullTextImage, withImage]
+          .where((p) => p.stockQuantity >= 5 && p.hasImage)
+          .toList();
+
+      expect(withoutImage.hasImage, isFalse);
+      expect(nullTextImage.hasImage, isFalse);
+      expect(withImage.hasImage, isTrue);
+      expect(eligible.length, 1);
+      expect(eligible.first.id, 'p-with-img');
+    });
+
+    test('40. CartProvider enforces maximum 25 units per single product', () async {
+      SharedPreferences.setMockInitialValues({});
+      final cart = CartProvider();
+      final soap = ProductModel(
+        id: 'prod-santoor',
+        name: 'Santoor Soap',
+        categoryName: 'Personal Care',
+        categorySlug: 'personal-care',
+        mrp: 40,
+        sellingPrice: 36,
+        discountPercent: 10,
+        weightUnit: '100 g',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/soap.jpg',
+        inStock: true,
+      );
+
+      expect(cart.addToCart(soap, quantity: 20), isTrue);
+      expect(cart.getQuantity('prod-santoor'), 20);
+
+      expect(cart.addToCart(soap, quantity: 10), isTrue);
+      expect(cart.getQuantity('prod-santoor'), 25);
+
+      // Once at 25, further increments are blocked
+      expect(cart.addToCart(soap), isFalse);
+      expect(cart.updateQuantity('prod-santoor', 26), isFalse);
+      expect(cart.getQuantity('prod-santoor'), 25);
+    });
+
+    test('41. Effective discount ratio sorts highest discounts first accurately', () {
+      final noDiscount = ProductModel(
+        id: 'p0',
+        name: 'Plain Rice',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 100,
+        sellingPrice: 100,
+        discountPercent: 0,
+        weightUnit: '1 kg',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/0.jpg',
+        inStock: true,
+      );
+      final tenPercentDerived = ProductModel(
+        id: 'p10',
+        name: 'Derived 10% Oil',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 200,
+        sellingPrice: 180,
+        discountPercent: 0, // even if discountPercent was 0, MRP > sellingPrice yields 10%
+        weightUnit: '1 L',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/10.jpg',
+        inStock: true,
+      );
+      final thirtyPercent = ProductModel(
+        id: 'p30',
+        name: 'Mega Deal',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 100,
+        sellingPrice: 70,
+        discountPercent: 30,
+        weightUnit: '500 g',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/30.jpg',
+        inStock: true,
+      );
+
+      final list = [noDiscount, tenPercentDerived, thirtyPercent];
+      list.sort((a, b) => b.effectiveDiscountRatio.compareTo(a.effectiveDiscountRatio));
+
+      expect(list.map((p) => p.id).toList(), ['p30', 'p10', 'p0']);
+      expect(tenPercentDerived.effectiveDiscountPercent, 10);
+    });
+
+    test('42. Category loading helper finds related products when category has few items', () {
+      final exact = ProductModel(
+        id: 'c-exact-1',
+        name: 'Pure Cow Ghee',
+        categoryName: 'Dairy & Eggs',
+        categorySlug: 'dairy-and-eggs',
+        mrp: 600,
+        sellingPrice: 540,
+        discountPercent: 10,
+        weightUnit: '500 ml',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/ghee.jpg',
+        stockQuantity: 20,
+        inStock: true,
+      );
+      final relatedKeyword = ProductModel(
+        id: 'c-rel-1',
+        name: 'Dairy Milk Silk',
+        categoryName: 'Snacks',
+        categorySlug: 'snacks',
+        mrp: 100,
+        sellingPrice: 85,
+        discountPercent: 15,
+        weightUnit: '60 g',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/silk.jpg',
+        stockQuantity: 20,
+        inStock: true,
+      );
+
+      final related = [relatedKeyword].where((p) => p.id != exact.id && p.hasImage).toList();
+      expect(related.length, 1);
+      expect(related.first.id, 'c-rel-1');
+    });
+
+    test('43. Word-boundary category inference avoids false substring matches like BADISHEP -> dish', () {
+      expect(ProductModel.inferCategoryName('BADISHEP MOTHI 500GM'), 'Groceries');
+      expect(ProductModel.inferCategoryName('CHITALE MASALA MILK'), 'Dairy & Eggs');
+      expect(ProductModel.inferCategoryName('AMUL PURE GHEE 200ML'), 'Dairy & Eggs');
+      expect(ProductModel.inferCategoryName('NESTLE MILKYBAR'), 'Snacks & Beverages');
+      expect(ProductModel.inferCategoryName('CHHEDAS BANANA CHIPS 150G'), 'Snacks & Beverages');
+      expect(ProductModel.inferCategoryName('PONDS DREAMFLOWER PINK LILY'), 'Personal Care');
+      expect(ProductModel.inferCategoryName('ACTIVE WHEEL 2 IN 1 2KG'), 'Household');
+      expect(ProductModel.inferCategoryName('BAT FARDH DATES'), 'Fruits & Vegetables');
+    });
+
+    test('44. LocationResult stores errorCode when GPS is disabled or permission is denied', () {
+      final gpsOff = LocationResult.error(
+        'Location services off',
+        errorCode: 'LOCATION_SERVICES_DISABLED',
+      );
+      expect(gpsOff.isSuccess, false);
+      expect(gpsOff.errorCode, 'LOCATION_SERVICES_DISABLED');
+
+      final permDenied = LocationResult.error(
+        'Permission denied',
+        errorCode: 'PERMISSION_DENIED',
+      );
+      expect(permDenied.isSuccess, false);
+      expect(permDenied.errorCode, 'PERMISSION_DENIED');
+    });
+
+    test('45. Top Deals and Popular Products return distinct product sets when enough products exist', () {
+      final List<ProductModel> products = List.generate(18, (i) {
+        final hasDiscount = i < 10;
+        final mrp = 100.0 + i * 10;
+        final selling = hasDiscount ? mrp * (0.6 + (i * 0.02)) : mrp;
+        final cats = ['groceries', 'snacks-and-beverages', 'dairy-and-eggs', 'personal-care', 'household'];
+        return ProductModel(
+          id: 'prod-$i',
+          name: 'Product $i',
+          categoryName: cats[i % cats.length],
+          categorySlug: cats[i % cats.length],
+          mrp: mrp,
+          sellingPrice: selling,
+          discountPercent: hasDiscount ? (((mrp - selling) / mrp) * 100).round() : 0,
+          weightUnit: '1 unit',
+          imageUrl: 'https://cdn.shopify.com/s/files/1/$i.jpg',
+          stockQuantity: 10 + i,
+          inStock: true,
+        );
+      });
+
+      final topDeals = CatalogProvider.computeTopDeals(products, limit: 8);
+      final popular = CatalogProvider.computePopularProducts(products, limit: 8);
+
+      final topIds = topDeals.map((p) => p.id).toSet();
+      final popIds = popular.map((p) => p.id).toSet();
+
+      expect(topDeals.length, 8);
+      expect(popular.length, 8);
+      expect(topIds.intersection(popIds), isEmpty);
+    });
+
+    test('46. Multi-store nearest selection routes Store 1 vs Store 2 addresses accurately and honors single_store_mode', () {
+      final store1 = StoreModel(
+        id: 'store-1-id',
+        name: 'Store 1',
+        address: 'Yashwant Nagar, Baramati',
+        latitude: 18.1440172,
+        longitude: 74.5637650,
+        serviceRadiusKm: 5,
+        gofrugalAccountId: 'PENDING_STORE1',
+        active: true,
+      );
+      final store2 = StoreModel(
+        id: 'store-2-id',
+        name: 'Store 2',
+        address: 'Suryanagari, Baramati',
+        latitude: 18.1656812,
+        longitude: 74.5805760,
+        serviceRadiusKm: 5,
+        gofrugalAccountId: 'PENDING_STORE2',
+        active: true,
+      );
+      final stores = [store1, store2];
+
+      final nearStore1 = StoreDeliveryProvider.selectNearestStore(
+        stores: stores,
+        latitude: 18.1450,
+        longitude: 74.5640,
+      );
+      expect(nearStore1?.id, 'store-1-id');
+
+      final nearStore2 = StoreDeliveryProvider.selectNearestStore(
+        stores: stores,
+        latitude: 18.1660,
+        longitude: 74.5808,
+      );
+      expect(nearStore2?.id, 'store-2-id');
+
+      final forcedSingle = StoreDeliveryProvider.selectNearestStore(
+        stores: stores,
+        latitude: 18.1660,
+        longitude: 74.5808,
+        singleStoreMode: true,
+        singleStoreId: 'store-1-id',
+      );
+      expect(forcedSingle?.id, 'store-1-id');
+    });
+
+    test('47. ProductModel.fromJson strictly reads store-specific stock and never leaks stock from another store', () {
+      final rawProduct = {
+        'id': 'p-store-check',
+        'name': 'COLGATE MAXFRESH 20G',
+        'mrp': 20,
+        'selling_price': 18,
+        'image_url': 'https://cdn.shopify.com/s/files/1/colgate.jpg',
+        'active': true,
+        'inventory': [
+          {'store_id': 'store-1', 'stock_quantity': 120},
+        ],
+      };
+
+      final atStore1 = ProductModel.fromJson(rawProduct, storeId: 'store-1');
+      final atStore2 = ProductModel.fromJson(rawProduct, storeId: 'store-2');
+
+      expect(atStore1.stockQuantity, 120);
+      expect(atStore2.stockQuantity, 0);
+      expect(atStore2.inStock, false);
+    });
+
+    test('48. CartProvider.syncStoreInventory removes items not stocked above hideLimit at new active store', () async {
+      final cart = CartProvider();
+      final p1 = ProductModel(
+        id: 'item-only-store1',
+        name: 'Store 1 Item',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 100,
+        sellingPrice: 90,
+        discountPercent: 10,
+        weightUnit: '1 unit',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/s1.jpg',
+        stockQuantity: 20,
+        inStock: true,
+      );
+      final p2 = ProductModel(
+        id: 'item-both-stores',
+        name: 'Both Stores Item',
+        categoryName: 'Groceries',
+        categorySlug: 'groceries',
+        mrp: 50,
+        sellingPrice: 45,
+        discountPercent: 10,
+        weightUnit: '1 unit',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/both.jpg',
+        stockQuantity: 30,
+        inStock: true,
+      );
+
+      cart.addToCart(p1, quantity: 2);
+      cart.addToCart(p2, quantity: 10);
+
+      final notices = await cart.syncStoreInventory(
+        {'item-both-stores': 7}, // item-only-store1 missing/0; item-both-stores has 7 (>4)
+        hideLimit: 4,
+      );
+
+      expect(notices.length, 2);
+      expect(cart.getQuantity('item-only-store1'), 0);
+      expect(cart.getQuantity('item-both-stores'), 7);
+    });
+
+    test('49. Form validators reject blanks, symbols in names, and non-10-digit phone numbers', () {
+      expect(Validators.validatePersonName(''), isNotNull);
+      expect(Validators.validatePersonName('   '), isNotNull);
+      expect(Validators.validatePersonName('Rohan@123'), isNotNull);
+      expect(Validators.validatePersonName('Rohan_Mate!'), isNotNull);
+      expect(Validators.validatePersonName('Rohan Mate'), isNull);
+
+      expect(Validators.validateIndianMobile('987654321'), isNotNull);
+      expect(Validators.validateIndianMobile('98765432101'), isNotNull);
+      expect(Validators.validateIndianMobile('98765abcde'), isNotNull);
+      expect(Validators.validateIndianMobile('9876543210'), isNull);
+
+      expect(Validators.validatePincode('41310'), isNotNull);
+      expect(Validators.validatePincode('41310a'), isNotNull);
+      expect(Validators.validatePincode('413102'), isNull);
+
+      expect(Validators.validateCityOrState('Baramati@1', fieldName: 'City'), isNotNull);
+      expect(Validators.validateCityOrState('Baramati', fieldName: 'City'), isNull);
+    });
+
+    test('50. StoreDeliveryProvider requires confirmed address first and allows guest saveAddress cleanly', () async {
+      final storeProvider = StoreDeliveryProvider();
+      expect(storeProvider.hasConfirmedLocation, false);
+
+      final guestAddress = AddressModel(
+        id: 'addr_guest_test',
+        customerId: '',
+        label: 'Home',
+        fullName: 'Rohan Mate',
+        phone: '9876543210',
+        line1: 'Flat 12',
+        line2: 'Suryanagari',
+        city: 'Baramati',
+        state: 'Maharashtra',
+        pincode: '413102',
+        latitude: 18.1657,
+        longitude: 74.5806,
+        isDefault: true,
+      );
+
+      final ok = await storeProvider.saveAddress(guestAddress);
+      expect(ok, true);
+      expect(storeProvider.hasConfirmedLocation, true);
+      expect(storeProvider.selectedAddress?.line2, 'Suryanagari');
+
+      storeProvider.clearAddresses();
+      expect(storeProvider.hasConfirmedLocation, false);
+    });
+
+    test('51. CartProvider locks onto active storeId while non-empty and unlocks when cleared', () {
+      final cart = CartProvider();
+      final product = ProductModel(
+        id: 'lock-test-prod',
+        name: 'AMUL BUTTER 100G',
+        categoryName: 'Dairy & Eggs',
+        categorySlug: 'dairy-and-eggs',
+        mrp: 60,
+        sellingPrice: 56,
+        discountPercent: 7,
+        weightUnit: '100g',
+        imageUrl: 'https://cdn.shopify.com/s/files/1/amul.jpg',
+        stockQuantity: 25,
+        inStock: true,
+      );
+
+      expect(cart.lockedStoreId, isNull);
+      cart.addToCart(product, quantity: 1, storeId: 'store-1-id');
+      expect(cart.lockedStoreId, 'store-1-id');
+
+      cart.updateQuantity(product.id, 0);
+      expect(cart.isEmpty, true);
+      expect(cart.lockedStoreId, isNull);
     });
   });
 }

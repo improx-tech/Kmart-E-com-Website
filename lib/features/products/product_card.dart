@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/store_guard.dart';
 import '../../models/product_model.dart';
 import '../../providers/cart_provider.dart';
-import '../../providers/catalog_provider.dart';
+import '../../widgets/kmart_network_image.dart';
 import 'product_details_screen.dart';
 
 class ProductCard extends StatelessWidget {
@@ -20,9 +20,7 @@ class ProductCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cartProvider = context.watch<CartProvider>();
-    final catalogProvider = context.watch<CatalogProvider>();
     final currentQty = cartProvider.getQuantity(product.id);
-    final isWishlisted = catalogProvider.isWishlisted(product.id);
 
     final rawBrand = product.brand?.trim() ?? '';
     final brandTag = (rawBrand.isNotEmpty && rawBrand.toLowerCase() != 'my store')
@@ -63,64 +61,19 @@ class ProductCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                // 1. Product Image with Wishlist Heart (fixed 105px)
-                Stack(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        height: 105,
-                        width: double.infinity,
-                        color: AppColors.background,
-                        child: CachedNetworkImage(
-                          imageUrl: product.imageUrl,
-                          fit: BoxFit.contain,
-                          placeholder: (context, url) => Center(
-                            child: SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: AppColors.primaryRed.withValues(alpha: 0.5),
-                              ),
-                            ),
-                          ),
-                          errorWidget: (context, url, error) => const Icon(
-                            Icons.shopping_bag_outlined,
-                            size: 36,
-                            color: AppColors.textMuted,
-                          ),
-                        ),
-                      ),
+                // 1. Product Image (fixed 105px, favorite icon removed)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    height: 105,
+                    width: double.infinity,
+                    color: AppColors.background,
+                    child: KMartNetworkImage(
+                      imageUrl: product.imageUrl,
+                      fit: BoxFit.contain,
+                      showLoadingIndicator: true,
                     ),
-
-                    // Wishlist Heart Icon at top right
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: GestureDetector(
-                        onTap: () {
-                          catalogProvider.toggleWishlist(product.id);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.85),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            isWishlisted
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
-                            size: 16,
-                            color: isWishlisted
-                                ? AppColors.primaryRed
-                                : const Color(0xFF64748B),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 8),
 
@@ -177,47 +130,20 @@ class ProductCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
 
-                // 5. Rating & In Stock row (fixed height 18)
+                // 5. Stock Status row (fixed height 18, reviews/rating removed)
                 SizedBox(
                   height: 18,
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
+                  child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.star_rounded,
-                          size: 14,
-                          color: Color(0xFFEAB308),
-                        ),
-                        const SizedBox(width: 2),
-                        Text(
-                          product.rating.toStringAsFixed(1),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF0F172A),
-                          ),
-                        ),
-                        const Text(
-                          ' • ',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFF94A3B8),
-                          ),
-                        ),
-                        Text(
-                          product.inStock ? 'In stock' : 'Out of stock',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: product.inStock
-                                ? const Color(0xFF16A34A)
-                                : AppColors.primaryRed,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      product.inStock ? 'In stock' : 'Out of stock',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: product.inStock
+                            ? const Color(0xFF16A34A)
+                            : AppColors.primaryRed,
+                      ),
                     ),
                   ),
                 ),
@@ -292,7 +218,7 @@ class ProductCard extends StatelessWidget {
                       SizedBox(width: 4),
                       Expanded(
                         child: Text(
-                          'Maximum purchase • 24 units',
+                          'Maximum purchase • 25 units',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -313,7 +239,7 @@ class ProductCard extends StatelessWidget {
                   child: currentQty == 0
                       ? OutlinedButton(
                           onPressed: () {
-                            cartProvider.addToCart(product);
+                            StoreCartGuard.addProductSafely(context, product);
                           },
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.primaryRed,
@@ -378,10 +304,23 @@ class ProductCard extends StatelessWidget {
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(),
                                 onPressed: () {
-                                  cartProvider.updateQuantity(
+                                  final updated = cartProvider.updateQuantity(
                                     product.id,
                                     currentQty + 1,
                                   );
+                                  if (!updated) {
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Maximum ${CartProvider.maxQuantityPerProduct} units allowed per item',
+                                          ),
+                                          duration: Duration(seconds: 2),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                  }
                                 },
                               ),
                             ],

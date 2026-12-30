@@ -1,9 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/address_model.dart';
 import 'supabase_service.dart';
 
 class AddressService {
-  final _supabase = SupabaseService.client;
+  SupabaseClient get _supabase => SupabaseService.client;
 
   Future<List<AddressModel>> fetchAddresses(String customerId) async {
     if (customerId.isEmpty) return [];

@@ -1,6 +1,7 @@
 ﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/store_guard.dart';
 import '../../providers/store_delivery_provider.dart';
 import '../../widgets/kmart_button.dart';
 import 'location_selector_sheet.dart';
@@ -137,7 +138,7 @@ class AddressManagementScreen extends StatelessWidget {
                             groupValue: selected?.id,
                             activeColor: AppColors.primaryRed,
                             onChanged: (val) {
-                              storeProvider.selectAddress(addr);
+                              StoreCartGuard.confirmStoreSwitchIfNeeded(context, addr);
                             },
                           ),
                         ],

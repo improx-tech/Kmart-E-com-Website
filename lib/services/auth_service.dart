@@ -147,12 +147,14 @@ class AuthService {
     }
   }
 
+  String _customerNameKey(String userKey) => 'kmart_saved_customer_name_$userKey';
+
   /// Look up customer in Supabase `customers` table where auth_user_id = <auth user id>
   /// Requirement 2 & 3: Never use auth user id itself as customer_id.
   /// Never insert into customers from the client; row is created by database trigger at login.
   Future<CustomerModel?> lookupCustomerByAuthUserId(String authUserId, {String? fallbackPhone}) async {
     final prefs = await SharedPreferences.getInstance();
-    final effectiveName = prefs.getString(_prefKeyCustomerName);
+    final effectiveName = prefs.getString(_customerNameKey(authUserId));
 
     try {
       final res = await _supabase
@@ -162,12 +164,17 @@ class AuthService {
           .maybeSingle();
 
       if (res != null && res['id'] != null) {
+        final custIdName = prefs.getString(_customerNameKey(res['id'].toString()));
+        final savedName = (custIdName != null && custIdName.isNotEmpty) ? custIdName : effectiveName;
+        final dbName = res['name']?.toString().trim() ?? '';
+        final resolvedName = (dbName.isNotEmpty && dbName != 'Customer')
+            ? dbName
+            : (savedName != null && savedName.isNotEmpty && savedName != 'Customer')
+                ? savedName
+                : 'Customer';
+
         final cust = CustomerModel.fromJson(res).copyWith(
-          name: (effectiveName != null && effectiveName.isNotEmpty && effectiveName != 'Customer')
-              ? effectiveName
-              : (res['name'] != null && res['name'].toString().isNotEmpty)
-                  ? res['name'].toString()
-                  : 'Customer',
+          name: resolvedName,
           isVerified: true,
         );
         await _cacheCustomer(cust);
@@ -185,8 +192,14 @@ class AuthService {
             .maybeSingle();
 
         if (phoneRes != null && phoneRes['id'] != null) {
+          final dbName = phoneRes['name']?.toString().trim() ?? '';
+          final resolvedName = (dbName.isNotEmpty && dbName != 'Customer')
+              ? dbName
+              : (effectiveName != null && effectiveName.isNotEmpty)
+                  ? effectiveName
+                  : 'Customer';
           final cust = CustomerModel.fromJson(phoneRes).copyWith(
-            name: (effectiveName != null && effectiveName.isNotEmpty) ? effectiveName : phoneRes['name'],
+            name: resolvedName,
             isVerified: true,
           );
           await _cacheCustomer(cust);
@@ -221,16 +234,24 @@ class AuthService {
           try {
             await _supabase.from('customers').update({'name': name}).eq('id', found.id);
           } catch (_) {}
-          return found.copyWith(name: name);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_customerNameKey(found.id), name.trim());
+          final updatedCust = found.copyWith(name: name.trim());
+          await _cacheCustomer(updatedCust);
+          return updatedCust;
         }
         return found;
       }
     }
 
     final prefs = await SharedPreferences.getInstance();
+    final key = (resolvedAuthId != null && resolvedAuthId.isNotEmpty) ? resolvedAuthId : phone;
+    final perUserSaved = prefs.getString(_customerNameKey(key));
     final effectiveName = (name != null && name.trim().isNotEmpty && name.trim() != 'Customer')
         ? name.trim()
-        : prefs.getString(_prefKeyCustomerName) ?? 'Customer';
+        : (perUserSaved != null && perUserSaved.isNotEmpty)
+            ? perUserSaved
+            : 'Customer';
 
     final fallback = CustomerModel(
       id: resolvedAuthId ?? '',
@@ -255,7 +276,10 @@ class AuthService {
     if (cleanName.isEmpty || cleanName == 'Customer') return;
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefKeyCustomerName, cleanName);
+    final userKey = (customerId != null && customerId.isNotEmpty)
+        ? customerId
+        : (_supabase.auth.currentUser?.id ?? phone);
+    await prefs.setString(_customerNameKey(userKey), cleanName);
 
     try {
       final cleanPhone = phone.replaceAll(RegExp(r'\D'), '');
@@ -286,7 +310,8 @@ class AuthService {
     if (str != null) {
       try {
         var cust = CustomerModel.fromJson(jsonDecode(str));
-        final savedName = prefs.getString(_prefKeyCustomerName);
+        final userKey = cust.id.isNotEmpty ? cust.id : (cust.authUserId ?? '');
+        final savedName = userKey.isNotEmpty ? prefs.getString(_customerNameKey(userKey)) : null;
         if ((cust.name == null || cust.name!.isEmpty || cust.name == 'Customer') &&
             savedName != null &&
             savedName.isNotEmpty) {
@@ -306,5 +331,7 @@ class AuthService {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_prefKeyCachedCustomer);
+    await prefs.remove(_prefKeyCustomerName);
+    await prefs.remove(_prefKeyLastPhone);
   }
 }

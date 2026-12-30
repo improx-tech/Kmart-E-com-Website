@@ -20,8 +20,8 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.0.0';
-  static const int currentBuildNumber = 1;
+  static const String currentVersion = '1.0.1';
+  static const int currentBuildNumber = 21;
 
   static const String _prefDismissedKey = 'kmart_app_update_dismissed_at';
   static const Duration _dismissCooldown = Duration(hours: 24);
@@ -138,7 +138,7 @@ class AppUpdateService {
       barrierDismissible: !isForced,
       builder: (ctx) => AppUpdateDialog(
         currentVersion: currentVersion,
-        latestVersion: latestVersion ?? '1.0.1',
+        latestVersion: latestVersion ?? '1.0.2',
         releaseNotes: releaseNotes,
         isForced: isForced,
       ),

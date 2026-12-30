@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/delivery_settings_model.dart';
 import '../models/delivery_slot_model.dart';
 import 'supabase_service.dart';
 
 class DeliveryService {
-  final _supabase = SupabaseService.client;
+  SupabaseClient get _supabase => SupabaseService.client;
 
   Future<DeliverySettingsModel> fetchDeliverySettings() async {
     try {

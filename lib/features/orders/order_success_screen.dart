@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../models/order_model.dart';
 import '../../providers/notification_provider.dart';
 import '../../widgets/kmart_logo.dart';
+import '../../widgets/kmart_network_image.dart';
 import '../../widgets/need_help_faq_sheet.dart';
 import '../navigation/main_navigation_shell.dart';
 import '../notifications/notifications_screen.dart';
@@ -32,7 +32,8 @@ class _OrderSuccessScreenState extends State<OrderSuccessScreen> {
   }
 
   void _showNotificationPopup() {
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.only(top: 16, left: 16, right: 16, bottom: 24),
@@ -68,18 +69,14 @@ class _OrderSuccessScreenState extends State<OrderSuccessScreen> {
             ),
           ],
         ),
-        action: SnackBarAction(
-          label: 'VIEW',
-          textColor: AppColors.primaryRed,
-          onPressed: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const NotificationsScreen()),
-            );
-          },
-        ),
         duration: const Duration(seconds: 5),
       ),
     );
+    Future.delayed(const Duration(seconds: 5), () {
+      if (mounted) {
+        messenger.hideCurrentSnackBar();
+      }
+    });
   }
 
   @override
@@ -512,11 +509,9 @@ class _OrderSuccessScreenState extends State<OrderSuccessScreen> {
                         width: 44,
                         height: 44,
                         color: AppColors.background,
-                        child: CachedNetworkImage(
+                        child: KMartNetworkImage(
                           imageUrl: it.product.imageUrl,
                           fit: BoxFit.contain,
-                          errorWidget: (_, __, ___) =>
-                              const Icon(Icons.shopping_bag),
                         ),
                       ),
                     ),

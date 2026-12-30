@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/validators.dart';
 import '../../providers/auth_provider.dart';
@@ -245,13 +244,9 @@ class _LoginScreenState extends State<LoginScreen> {
                           right: -20,
                           bottom: -10,
                           top: -10,
-                          child: CachedNetworkImage(
-                            imageUrl: AppConstants.bannerFreshEssentials,
-                            fit: BoxFit.cover,
+                          child: Container(
                             width: 220,
-                            errorWidget: (context, url, error) => Container(
-                              color: AppColors.primaryRed.withValues(alpha: 0.2),
-                            ),
+                            color: AppColors.primaryRed.withValues(alpha: 0.15),
                           ),
                         ),
                         const Padding(
@@ -343,6 +338,10 @@ class _LoginScreenState extends State<LoginScreen> {
                           controller: _phoneController,
                           keyboardType: TextInputType.phone,
                           maxLength: 10,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(10),
+                          ],
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w600,

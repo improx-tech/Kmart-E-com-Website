@@ -1,5 +1,4 @@
-﻿import '../core/constants/app_constants.dart';
-import 'product_model.dart';
+﻿import 'product_model.dart';
 
 class CategoryModel {
   final String id;
@@ -21,10 +20,8 @@ class CategoryModel {
   factory CategoryModel.fromJson(Map<String, dynamic> json) {
     final name = json['name'] ?? 'Category';
     final slug = ProductModel.categoryNameToSlug(name);
-    final icon = json['icon_url'] ??
-        json['image_url'] ??
-        AppConstants.categoryIcons[slug] ??
-        AppConstants.genericProductImageFallback;
+    final rawIcon = (json['icon_url'] ?? json['image_url'])?.toString().trim() ?? '';
+    final icon = (rawIcon.isNotEmpty && rawIcon.toLowerCase() != 'null') ? rawIcon : '';
 
     return CategoryModel(
       id: json['id'] ?? '',
